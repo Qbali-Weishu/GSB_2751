@@ -5,12 +5,52 @@ from column_detector import ColumnDetector
 
 
 class DataMerger:
-    def __init__(self):
+    def __init__(self, 
+                 exclude_patterns: List[str] = None,
+                 subject_mappings: Dict[str, str] = None,
+                 raise_on_conflict: bool = True,
+                 treat_missing_as_zero: bool = False):
         self.detector = ColumnDetector()
+        self.exclude_patterns = exclude_patterns or []
+        self.subject_mappings = subject_mappings or {}
+        self.raise_on_conflict = raise_on_conflict
+        self.treat_missing_as_zero = treat_missing_as_zero
+        
+        self._verification_reports: List[str] = []
     
-    def read_and_standardize(self, filepath: str) -> Tuple[pd.DataFrame, str, Dict[str, str]]:
+    def _should_exclude(self, filename: str) -> bool:
+        for pattern in self.exclude_patterns:
+            if pattern.lower() in filename.lower():
+                return True
+        return False
+    
+    def _get_subject_name(self, filepath: str, filename: str) -> str:
+        if filename in self.subject_mappings:
+            return self.subject_mappings[filename]
+        
+        basename = os.path.splitext(filename)[0]
+        
+        for key, value in self.subject_mappings.items():
+            if key.lower() in basename.lower():
+                return value
+        
+        return self._extract_subject_name(basename)
+    
+    def _extract_subject_name(self, name_without_ext: str) -> str:
+        keywords = ['成绩表', '成绩', '分数', '考试', '期末', '期中', '总评']
+        for kw in keywords:
+            if kw in name_without_ext:
+                name_without_ext = name_without_ext.replace(kw, '')
+        
+        return name_without_ext.strip() if name_without_ext.strip() else '未知科目'
+    
+    def read_and_standardize(self, filepath: str) -> Tuple[pd.DataFrame, str, Dict[str, Any]]:
         filename = os.path.basename(filepath)
-        subject_name = self._extract_subject_name(filename)
+        
+        if self._should_exclude(filename):
+            return None, None, {'excluded': True, 'reason': '匹配排除模式'}
+        
+        subject_name = self._get_subject_name(filepath, filename)
         
         if filepath.endswith('.xlsx') or filepath.endswith('.xls'):
             df = pd.read_excel(filepath)
@@ -19,19 +59,37 @@ class DataMerger:
         else:
             raise ValueError(f"不支持的文件格式: {filepath}")
         
-        standardized_df, mapping = self.detector.standardize_dataframe(df)
+        verification_report = self.detector.generate_verification_report(df, filename)
+        self._verification_reports.append(verification_report)
         
-        return standardized_df, subject_name, mapping
+        try:
+            standardized_df, analysis = self.detector.standardize_dataframe(
+                df, 
+                raise_on_conflict=self.raise_on_conflict,
+                treat_missing_as_zero=self.treat_missing_as_zero
+            )
+            
+            info = {
+                'file': filename,
+                'subject': subject_name,
+                'rows': len(df),
+                'original_columns': list(df.columns),
+                'standardized_columns': list(standardized_df.columns),
+                'analysis': analysis,
+                'verification_report': verification_report
+            }
+            
+            return standardized_df, subject_name, info
+            
+        except Exception as e:
+            return None, None, {
+                'file': filename,
+                'error': str(e),
+                'verification_report': verification_report
+            }
     
-    def _extract_subject_name(self, filename: str) -> str:
-        name_without_ext = os.path.splitext(filename)[0]
-        
-        keywords = ['成绩表', '成绩', '分数', '考试', '期末', '期中']
-        for kw in keywords:
-            if kw in name_without_ext:
-                name_without_ext = name_without_ext.replace(kw, '')
-        
-        return name_without_ext.strip() if name_without_ext.strip() else '未知科目'
+    def get_verification_reports(self) -> List[str]:
+        return self._verification_reports
     
     def merge_dataframes(self, dataframes: List[Tuple[pd.DataFrame, str]], 
                           match_by: str = 'auto') -> Tuple[pd.DataFrame, Dict[str, Any]]:
@@ -144,29 +202,30 @@ class DataMerger:
         dataframes = []
         file_info = []
         
-        for filepath in files:
-            try:
-                df, subject, mapping = self.read_and_standardize(filepath)
+        for filepath in sorted(files):
+            df, subject, info = self.read_and_standardize(filepath)
+            
+            if info.get('excluded'):
+                file_info.append(info)
+                continue
+            
+            if df is not None and subject is not None:
                 dataframes.append((df, subject))
-                file_info.append({
-                    'file': os.path.basename(filepath),
-                    'subject': subject,
-                    'rows': len(df),
-                    'columns': list(df.columns),
-                    'mapping': mapping
-                })
-            except Exception as e:
-                file_info.append({
-                    'file': os.path.basename(filepath),
-                    'error': str(e)
-                })
+                file_info.append(info)
+            else:
+                file_info.append(info)
         
         if not dataframes:
-            raise ValueError("没有成功读取任何文件")
+            errors = [f.get('error') for f in file_info if f.get('error')]
+            if errors:
+                raise ValueError(f"读取文件失败: {errors[0]}")
+            else:
+                raise ValueError("没有成功读取任何文件（可能被全部排除）")
         
         merged_df, merge_info = self.merge_dataframes(dataframes, match_by)
         
         merge_info['files_processed'] = file_info
+        merge_info['verification_reports'] = self.get_verification_reports()
         
         return merged_df, merge_info
     
@@ -190,12 +249,40 @@ if __name__ == '__main__':
     parser.add_argument('--match-by', default='auto', 
                        choices=['auto', 'student_id', 'student_name'],
                        help='匹配键（auto=自动选择）')
+    parser.add_argument('--exclude', nargs='+', default=['验证基准数据'],
+                       help='要排除的文件名模式')
+    parser.add_argument('--subject-map', type=str, default=None,
+                       help='科目名映射，格式："语文成绩表.xlsx:语文,数学成绩表:数学"')
+    parser.add_argument('--no-conflict-error', action='store_true',
+                       help='冲突时不报错，改为警告')
+    parser.add_argument('--missing-as-zero', action='store_true',
+                       help='缺考成绩按0分计算')
+    parser.add_argument('-v', '--verbose', action='store_true',
+                       help='显示详细的列名识别报告')
     args = parser.parse_args()
     
-    merger = DataMerger()
+    subject_mappings = {}
+    if args.subject_map:
+        for item in args.subject_map.split(','):
+            if ':' in item:
+                key, value = item.split(':', 1)
+                subject_mappings[key.strip()] = value.strip()
+    
+    merger = DataMerger(
+        exclude_patterns=args.exclude,
+        subject_mappings=subject_mappings,
+        raise_on_conflict=not args.no_conflict_error,
+        treat_missing_as_zero=args.missing_as_zero
+    )
     
     print(f'开始处理文件夹: {args.input}')
     merged_df, info = merger.process_folder(args.input, match_by=args.match_by)
+    
+    if args.verbose and 'verification_reports' in info:
+        for report in info['verification_reports']:
+            print('\n' + '=' * 70)
+            print(report)
+            print('=' * 70 + '\n')
     
     print(f'\n合并结果:')
     print(f'  处理文件数: {info["total_files"]}')

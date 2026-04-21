@@ -1,19 +1,21 @@
 import os
 import sys
 import argparse
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
+import pandas as pd
 
-from config import DEFAULT_WEIGHTS
-from data_generator import generate_subject_files, generate_verification_report
+from config import DEFAULT_WEIGHTS, COLUMN_PATTERNS, COLUMN_TYPE_ORDER
+from data_generator import generate_subject_files, generate_verification_report, COLUMN_NAME_VARIATIONS
 from data_merger import DataMerger
 from score_calculator import ScoreCalculator, parse_weights_config
 from score_analyzer import ScoreAnalyzer
+from column_detector import ColumnDetector
 
 
 def run_generate(args):
-    print('=' * 60)
+    print('=' * 70)
     print('模拟成绩表生成模式')
-    print('=' * 60)
+    print('=' * 70)
     print()
     
     output_dir = args.output
@@ -30,7 +32,17 @@ def run_generate(args):
     print(f'  生成验证数据: {"是" if generate_verify else "否"}')
     print()
     
-    print('开始生成...')
+    os.makedirs(output_dir, exist_ok=True)
+    
+    if generate_verify:
+        verify_subdir = os.path.join(output_dir, '_验证基准')
+        os.makedirs(verify_subdir, exist_ok=True)
+        print('生成验证基准数据...')
+        base_df = generate_verification_report(verify_subdir, student_count, DEFAULT_WEIGHTS)
+        print(f'  已生成 {len(base_df)} 条学生记录')
+        print()
+    
+    print('开始生成成绩文件...')
     files = generate_subject_files(
         output_dir=output_dir,
         student_count=student_count,
@@ -38,22 +50,22 @@ def run_generate(args):
         vary_columns=vary_columns
     )
     
-    if generate_verify:
-        generate_verification_report(output_dir, student_count, DEFAULT_WEIGHTS)
-    
     print()
     print('生成完成!')
     print(f'  共生成 {len(files)} 个成绩文件')
     for subject, path in files.items():
         print(f'    {subject}: {os.path.basename(path)}')
     
+    if generate_verify:
+        print(f'\n  验证基准数据已保存到: {verify_subdir}/')
+    
     return 0
 
 
 def run_process(args):
-    print('=' * 60)
+    print('=' * 70)
     print('成绩处理模式')
-    print('=' * 60)
+    print('=' * 70)
     print()
     
     input_dir = args.input
@@ -63,14 +75,29 @@ def run_process(args):
     component_weights = parse_weights_config(args.component_weights)
     subject_weights = parse_weights_config(args.subject_weights) if args.subject_weights else None
     
+    exclude_patterns = ['_验证基准', '验证基准数据', '_verify']
+    if args.exclude:
+        exclude_patterns.extend(args.exclude)
+    
+    subject_mappings = {}
+    if args.subject_map:
+        for item in args.subject_map.split(','):
+            if ':' in item:
+                key, value = item.split(':', 1)
+                subject_mappings[key.strip()] = value.strip()
+    
     print(f'参数配置:')
     print(f'  输入目录: {input_dir}')
     print(f'  输出前缀: {output_prefix}')
     print(f'  匹配键: {match_by}')
     print(f'  不及格阈值: {fail_threshold}分')
     print(f'  成绩构成权重: {component_weights}')
+    print(f'  缺考按0分处理: {"是" if args.missing_as_zero else "否"}')
+    print(f'  列名冲突报错: {"是" if not args.no_conflict_error else "否（警告）"}')
     if subject_weights:
         print(f'  科目权重: {subject_weights}')
+    if subject_mappings:
+        print(f'  科目映射: {subject_mappings}')
     print()
     
     if not os.path.exists(input_dir):
@@ -78,7 +105,12 @@ def run_process(args):
         return 1
     
     print('步骤1: 读取并合并成绩文件...')
-    merger = DataMerger()
+    merger = DataMerger(
+        exclude_patterns=exclude_patterns,
+        subject_mappings=subject_mappings,
+        raise_on_conflict=not args.no_conflict_error,
+        treat_missing_as_zero=args.missing_as_zero
+    )
     
     try:
         merged_df, merge_info = merger.process_folder(input_dir, match_by=match_by)
@@ -92,6 +124,13 @@ def run_process(args):
     print(f'  匹配学生: {merge_info["matched_students"]} 人')
     print()
     
+    if args.verbose and 'verification_reports' in merge_info:
+        print('=' * 70)
+        print('列名识别详情报告')
+        print('=' * 70)
+        for report in merge_info['verification_reports']:
+            print('\n' + report + '\n')
+    
     if merge_info['unmatched_students']:
         print('  警告: 部分学生存在未匹配记录:')
         for item in merge_info['unmatched_students']:
@@ -100,8 +139,9 @@ def run_process(args):
     
     print('步骤2: 计算加权总评成绩...')
     calculator = ScoreCalculator(
-        subject_weights=subject_weights,
-        component_weights=component_weights
+        subject_weights=subject_weights, 
+        component_weights=component_weights,
+        treat_missing_as_zero=args.missing_as_zero
     )
     
     result_df, calc_stats = calculator.process_merged_data(
@@ -146,9 +186,9 @@ def run_process(args):
         print(f'  预警Excel: {excel_path}')
     print()
     
-    print('=' * 60)
+    print('=' * 70)
     print('处理完成!')
-    print('=' * 60)
+    print('=' * 70)
     print()
     print('输出文件清单:')
     print(f'  1. {os.path.basename(output_path)} - 完整成绩汇总表')
@@ -160,9 +200,9 @@ def run_process(args):
 
 
 def run_verify(args):
-    print('=' * 60)
+    print('=' * 70)
     print('验证模式（生成测试数据并自动验证）')
-    print('=' * 60)
+    print('=' * 70)
     print()
     
     output_dir = args.output
@@ -183,10 +223,77 @@ def run_verify(args):
     print(f'  已生成 {len(base_df)} 条学生记录')
     print()
     
-    print('步骤2: 生成各科成绩表（使用随机列名变体）...')
+    print('步骤2: 验证每种列名变体的识别结果...')
+    print('-' * 70)
+    
+    detector = ColumnDetector()
+    all_variations = COLUMN_NAME_VARIATIONS
+    
+    verification_summary = []
+    all_passed = True
+    
+    for col_type in COLUMN_TYPE_ORDER:
+        if col_type not in all_variations:
+            continue
+        
+        variations = all_variations[col_type]
+        print(f'\n【{col_type}】列名变体测试:')
+        
+        for variant in variations:
+            result = detector.detect_column_type(variant)
+            
+            if result and result[0] == col_type:
+                status = '✓ 通过'
+                match_level = result[1]
+                level_desc = {
+                    'exact': '精确匹配',
+                    'prefix': '前缀匹配',
+                    'regex': '正则匹配'
+                }.get(match_level, match_level)
+                print(f'    {variant:25} -> {status} ({level_desc})')
+                verification_summary.append({
+                    'type': col_type,
+                    'variant': variant,
+                    'passed': True,
+                    'match_level': match_level
+                })
+            else:
+                status = '✗ 失败'
+                all_passed = False
+                if result:
+                    actual = result[0]
+                    print(f'    {variant:25} -> {status} (错误识别为: {actual})')
+                else:
+                    print(f'    {variant:25} -> {status} (未识别)')
+                verification_summary.append({
+                    'type': col_type,
+                    'variant': variant,
+                    'passed': False,
+                    'actual': result[0] if result else None
+                })
+    
+    print()
+    print('-' * 70)
+    print('列名变体验证摘要:')
+    print('-' * 70)
+    
+    passed_count = sum(1 for s in verification_summary if s['passed'])
+    total_count = len(verification_summary)
+    print(f'  总测试数: {total_count}')
+    print(f'  通过: {passed_count}')
+    print(f'  失败: {total_count - passed_count}')
+    
+    if not all_passed:
+        print(f'\n  失败的变体:')
+        for s in verification_summary:
+            if not s['passed']:
+                actual = s.get('actual', '未识别')
+                print(f'    {s["type"]}: {s["variant"]} -> {actual}')
+    print()
+    
+    print('步骤3: 生成各科成绩表（使用随机列名变体）...')
     subjects = ['语文', '数学', '英语', '物理', '化学']
     from data_generator import create_varied_columns
-    from copy import deepcopy
     
     test_files = []
     for i, subject in enumerate(subjects):
@@ -203,20 +310,24 @@ def run_verify(args):
     
     print()
     
-    print('步骤3: 自动识别列并合并文件...')
-    merger = DataMerger()
+    print('步骤4: 自动识别列并合并文件（排除验证基准数据）...')
+    merger = DataMerger(
+        exclude_patterns=['验证基准数据', '_verify'],
+        raise_on_conflict=True
+    )
+    
     merged_df, merge_info = merger.process_folder(output_dir)
     
     print(f'  识别科目: {merge_info["subjects"]}')
     print(f'  匹配学生: {merge_info["matched_students"]} 人')
     print()
     
-    print('步骤4: 计算加权总评...')
+    print('步骤5: 计算加权总评...')
     calculator = ScoreCalculator(component_weights=component_weights)
     result_df, _ = calculator.process_merged_data(merged_df, subjects)
     print()
     
-    print('步骤5: 验证计算准确性...')
+    print('步骤6: 验证计算准确性...')
     verify_passed = True
     discrepancies = []
     
@@ -230,7 +341,7 @@ def run_verify(args):
                 result_mask = result_df['student_id'].astype(str).str.strip() == str(student_id).strip()
                 if result_mask.any():
                     actual_total = result_df.loc[result_mask.idxmax(), col_name]
-                    if abs(actual_total - expected_total) > 0.01:
+                    if pd.isna(actual_total) or abs(actual_total - expected_total) > 0.01:
                         verify_passed = False
                         discrepancies.append({
                             'student': student_id,
@@ -255,7 +366,7 @@ def run_verify(args):
             print(f'    ... 还有 {len(discrepancies) - 10} 处')
     print()
     
-    print('步骤6: 执行完整分析...')
+    print('步骤7: 执行完整分析...')
     analyzer = ScoreAnalyzer(fail_threshold=fail_threshold)
     
     total_columns = [f'{s}_总评成绩' for s in subjects]
@@ -275,11 +386,12 @@ def run_verify(args):
     print(f'  已保存验证结果到: {output_dir}/')
     print()
     
-    print('=' * 60)
+    print('=' * 70)
     print('验证完成!')
-    print('=' * 60)
+    print('=' * 70)
     
-    return 0 if verify_passed else 1
+    overall_passed = all_passed and verify_passed
+    return 0 if overall_passed else 1
 
 
 def main():
@@ -294,10 +406,17 @@ def main():
   # 处理实际成绩文件
   python grade_tool.py process -i ./scores -o ./output/期末成绩
   
-  # 使用自定义权重
-  python grade_tool.py process -i ./scores -o ./output --component-weights "平时成绩:0.4,期中成绩:0.2,期末成绩:0.4"
+  # 使用自定义权重，缺考按0分，显示详细列名识别报告
+  python grade_tool.py process -i ./scores -o ./output \
+    --component-weights "平时成绩:0.4,期中成绩:0.2,期末成绩:0.4" \
+    --missing-as-zero -v
   
-  # 完整验证模式（生成数据并自动验证列识别和计算准确性）
+  # 手动指定科目名映射，排除特定文件
+  python grade_tool.py process -i ./scores -o ./output \
+    --subject-map "老师A提交.xlsx:语文,老师B.xlsx:数学" \
+    --exclude "草稿" "备份"
+  
+  # 完整验证模式（测试所有列名变体和计算准确性）
   python grade_tool.py verify -o ./verify_test -n 50
         '''
     )
@@ -313,7 +432,7 @@ def main():
     generate_parser.add_argument('--no-vary', action='store_true', 
                                 help='不随机列名（所有表使用相同列名）')
     generate_parser.add_argument('--verify', action='store_true', 
-                                help='同时生成验证基准数据（含预期总评）')
+                                help='同时生成验证基准数据（含预期总评，保存到子目录）')
     generate_parser.set_defaults(func=run_generate)
     
     process_parser = subparsers.add_parser('process', help='处理成绩文件（合并+计算+分析）')
@@ -329,9 +448,19 @@ def main():
                                help='成绩构成权重，格式: "平时成绩:0.3,期中成绩:0.3,期末成绩:0.4"')
     process_parser.add_argument('--subject-weights', type=str, default=None,
                                help='科目权重，格式: "语文:1.0,数学:1.5,英语:1.0"')
+    process_parser.add_argument('--exclude', nargs='+', default=None,
+                               help='要排除的文件名模式（如 "验证基准" "草稿"）')
+    process_parser.add_argument('--subject-map', type=str, default=None,
+                               help='科目名映射，格式: "文件A.xlsx:语文,文件B:数学"')
+    process_parser.add_argument('--missing-as-zero', action='store_true',
+                               help='缺考成绩按0分计算（不使用则忽略缺考，不参与计算）')
+    process_parser.add_argument('--no-conflict-error', action='store_true',
+                               help='列名冲突时不报错，改为警告（如两个平时成绩列）')
+    process_parser.add_argument('-v', '--verbose', action='store_true',
+                               help='显示详细的列名识别报告')
     process_parser.set_defaults(func=run_process)
     
-    verify_parser = subparsers.add_parser('verify', help='验证模式（生成数据+自动验证）')
+    verify_parser = subparsers.add_parser('verify', help='验证模式（全面测试列名识别和计算准确性）')
     verify_parser.add_argument('-o', '--output', required=True, help='输出目录')
     verify_parser.add_argument('-n', '--count', type=int, default=30, help='学生数量 (默认: 30)')
     verify_parser.add_argument('--fail-threshold', type=int, default=60, help='不及格阈值 (默认: 60)')

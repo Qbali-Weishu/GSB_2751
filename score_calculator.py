@@ -5,17 +5,20 @@ from config import DEFAULT_WEIGHTS
 
 class ScoreCalculator:
     def __init__(self, subject_weights: Dict[str, float] = None, 
-                 component_weights: Dict[str, float] = None):
+                 component_weights: Dict[str, float] = None,
+                 treat_missing_as_zero: bool = False):
         if component_weights is None:
             component_weights = DEFAULT_WEIGHTS
         self.component_weights = component_weights
         self.subject_weights = subject_weights or {}
+        self.treat_missing_as_zero = treat_missing_as_zero
     
     def calculate_subject_total(self, df: pd.DataFrame, 
                                 subject_prefix: str = None) -> pd.Series:
         result = pd.Series(0.0, index=df.index, dtype=float)
-        total_weight = 0.0
-        has_valid_data = False
+        total_weight = sum(self.component_weights.values())
+        
+        all_missing_mask = pd.Series(True, index=df.index)
         
         for component, weight in self.component_weights.items():
             if subject_prefix:
@@ -25,17 +28,27 @@ class ScoreCalculator:
             
             if col_name in df.columns:
                 scores = pd.to_numeric(df[col_name], errors='coerce')
-                valid_mask = scores.notna()
                 
-                if valid_mask.any():
+                notna_mask = scores.notna()
+                all_missing_mask = all_missing_mask & ~notna_mask
+                
+                if self.treat_missing_as_zero:
+                    scores = scores.fillna(0)
+                    result += scores * weight
+                else:
+                    valid_mask = notna_mask
                     result.loc[valid_mask] += scores.loc[valid_mask] * weight
-                    total_weight += weight
-                    has_valid_data = True
+            else:
+                if self.treat_missing_as_zero:
+                    pass
+                else:
+                    pass
         
-        if total_weight > 0 and has_valid_data:
+        if total_weight > 0:
             result = result / total_weight
-        else:
-            result = pd.Series([None] * len(df), index=df.index)
+        
+        if not self.treat_missing_as_zero:
+            result.loc[all_missing_mask] = None
         
         return result.round(2)
     
