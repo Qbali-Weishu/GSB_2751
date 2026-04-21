@@ -92,7 +92,8 @@ def run_process(args):
     print(f'  匹配键: {match_by}')
     print(f'  不及格阈值: {fail_threshold}分')
     print(f'  成绩构成权重: {component_weights}')
-    print(f'  缺考按0分处理: {"是" if args.missing_as_zero else "否"}')
+    treat_missing_as_zero = not args.no_missing_as_zero
+    print(f'  缺考按0分处理: {"是（默认）" if treat_missing_as_zero else "否（忽略缺失）"}')
     print(f'  列名冲突报错: {"是" if not args.no_conflict_error else "否（警告）"}')
     if subject_weights:
         print(f'  科目权重: {subject_weights}')
@@ -109,7 +110,7 @@ def run_process(args):
         exclude_patterns=exclude_patterns,
         subject_mappings=subject_mappings,
         raise_on_conflict=not args.no_conflict_error,
-        treat_missing_as_zero=args.missing_as_zero
+        treat_missing_as_zero=treat_missing_as_zero
     )
     
     try:
@@ -141,7 +142,7 @@ def run_process(args):
     calculator = ScoreCalculator(
         subject_weights=subject_weights, 
         component_weights=component_weights,
-        treat_missing_as_zero=args.missing_as_zero
+        treat_missing_as_zero=treat_missing_as_zero
     )
     
     result_df, calc_stats = calculator.process_merged_data(
@@ -501,13 +502,17 @@ def main():
   # 生成模拟成绩数据（带随机列名变体，用于测试）
   python grade_tool.py generate -o ./test_data -n 30 --verify
   
-  # 处理实际成绩文件
+  # 处理实际成绩文件（缺考默认按0分计算）
   python grade_tool.py process -i ./scores -o ./output/期末成绩
   
-  # 使用自定义权重，缺考按0分，显示详细列名识别报告
+  # 使用自定义权重，显示详细列名识别报告
   python grade_tool.py process -i ./scores -o ./output \
     --component-weights "平时成绩:0.4,期中成绩:0.2,期末成绩:0.4" \
-    --missing-as-zero -v
+    -v
+  
+  # 缺考忽略不参与计算（改回旧行为）
+  python grade_tool.py process -i ./scores -o ./output \
+    --no-missing-as-zero
   
   # 手动指定科目名映射，排除特定文件
   python grade_tool.py process -i ./scores -o ./output \
@@ -550,8 +555,8 @@ def main():
                                help='要排除的文件名模式（如 "验证基准" "草稿"）')
     process_parser.add_argument('--subject-map', type=str, default=None,
                                help='科目名映射，格式: "文件A.xlsx:语文,文件B:数学"')
-    process_parser.add_argument('--missing-as-zero', action='store_true',
-                               help='缺考成绩按0分计算（不使用则忽略缺考，不参与计算）')
+    process_parser.add_argument('--no-missing-as-zero', action='store_true',
+                               help='缺考成绩忽略不参与计算（默认是按0分计算）')
     process_parser.add_argument('--no-conflict-error', action='store_true',
                                help='列名冲突时不报错，改为警告（如两个平时成绩列）')
     process_parser.add_argument('-v', '--verbose', action='store_true',
