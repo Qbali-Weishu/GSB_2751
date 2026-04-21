@@ -43,9 +43,6 @@ class DataMerger:
             
             if key_lower in basename_lower:
                 return value
-            
-            if filename_lower in key_lower:
-                return value
         
         return self._extract_subject_name(basename)
     

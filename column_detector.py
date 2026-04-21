@@ -99,29 +99,56 @@ class ColumnDetector:
         for col_type, matches in matches_by_type.items():
             if len(matches) > 1:
                 exact_matches = [m for m in matches if m['match_level'] == 'exact']
+                
                 if len(exact_matches) > 1:
                     result['conflicts'].append({
                         'type': col_type,
-                        'level': 'exact',
+                        'level': 'exact_multiple',
                         'columns': [m['column'] for m in exact_matches],
                         'severity': 'error'
                     })
-                elif len(exact_matches) == 1:
                     selected = exact_matches[0]
                     others = [m for m in matches if m != selected]
                     result['match_summary'][col_type] = {
                         'selected': selected['column'],
                         'selected_level': 'exact',
                         'skipped': [m['column'] for m in others],
-                        'skipped_reason': '精确匹配优先'
+                        'skipped_reason': '存在多个精确匹配，选择第一个（建议检查数据）'
+                    }
+                elif len(exact_matches) == 1:
+                    selected = exact_matches[0]
+                    others = [m for m in matches if m != selected]
+                    
+                    if others:
+                        result['conflicts'].append({
+                            'type': col_type,
+                            'level': 'exact_plus_others',
+                            'selected': selected['column'],
+                            'skipped': [m['column'] for m in others],
+                            'severity': 'warning'
+                        })
+                    
+                    result['match_summary'][col_type] = {
+                        'selected': selected['column'],
+                        'selected_level': 'exact',
+                        'skipped': [m['column'] for m in others],
+                        'skipped_reason': '精确匹配优先，跳过其他匹配列' if others else None
                     }
                 else:
                     result['conflicts'].append({
                         'type': col_type,
-                        'level': 'multiple',
+                        'level': 'multiple_non_exact',
                         'columns': [m['column'] for m in matches],
                         'severity': 'warning'
                     })
+                    selected = matches[0]
+                    others = matches[1:]
+                    result['match_summary'][col_type] = {
+                        'selected': selected['column'],
+                        'selected_level': selected['match_level'],
+                        'skipped': [m['column'] for m in others],
+                        'skipped_reason': '存在多个匹配，选择第一个（建议检查数据）'
+                    }
             else:
                 result['match_summary'][col_type] = {
                     'selected': matches[0]['column'],

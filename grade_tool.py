@@ -150,7 +150,15 @@ def run_process(args):
     
     print(f'  成绩构成权重: {component_weights}')
     for sub_stat in calc_stats['subject_totals']:
-        print(f'  {sub_stat["subject"]}: 平均分 {sub_stat["mean"]}')
+        mean_str = f'{sub_stat["mean"]}' if sub_stat["mean"] is not None else '(全部为空)'
+        print(f'  {sub_stat["subject"]}: 平均分 {mean_str}')
+    
+    if calc_stats['warnings']:
+        print()
+        print('  【警告】:')
+        for warning in calc_stats['warnings']:
+            print(f'    ⚠️  {warning["message"]}')
+        print()
     
     if calc_stats['overall_stats']:
         print(f'  综合总评: 平均分 {calc_stats["overall_stats"]["mean"]}')
@@ -307,37 +315,47 @@ def run_verify(args):
         temp_df = base_df[['student_id', 'student_name', '平时成绩', '期中成绩', '期末成绩']].copy()
         temp_df = create_varied_columns(temp_df, variation_seed=i)
         
+        temp_detector = ColumnDetector()
+        temp_analysis = temp_detector.analyze_column_matches(list(temp_df.columns))
+        
+        col_mapping = {}
+        for col_type, summary in temp_analysis['match_summary'].items():
+            col_mapping[col_type] = summary['selected']
+        
+        score_columns = {
+            '平时成绩': col_mapping.get('平时成绩'),
+            '期中成绩': col_mapping.get('期中成绩'),
+            '期末成绩': col_mapping.get('期末成绩')
+        }
+        
         if i < 2:
+            score_types = ['平时成绩', '期中成绩', '期末成绩']
+            target_score_type = score_types[i % 3]
+            target_col_name = score_columns[target_score_type]
+            
             num_missing = max(1, student_count // 5)
             missing_indices = base_df.sample(n=num_missing, random_state=i).index
             
             for idx in missing_indices:
-                col_to_null = temp_df.columns[i % 3 + 2]
-                temp_df.loc[idx, col_to_null] = None
+                temp_df.loc[idx, target_col_name] = None
                 
                 student_id = base_df.loc[idx, 'student_id']
                 student_name = base_df.loc[idx, 'student_name']
-                original_score = base_df.loc[idx, ['平时成绩', '期中成绩', '期末成绩']].iloc[i % 3]
-                
-                expected_components = []
-                for j, col in enumerate(['平时成绩', '期中成绩', '期末成绩']):
-                    if j == (i % 3):
-                        expected_components.append(f'0*{component_weights.get(col, 0.3)}')
-                    else:
-                        expected_components.append(f'{base_df.loc[idx, col]}*{component_weights.get(col, 0.3)}')
+                original_score = base_df.loc[idx, target_score_type]
                 
                 expected_total = 0.0
-                for j, col in enumerate(['平时成绩', '期中成绩', '期末成绩']):
-                    if j == (i % 3):
-                        expected_total += 0 * component_weights.get(col, 0.3)
+                for score_type in score_types:
+                    if score_type == target_score_type:
+                        expected_total += 0 * component_weights.get(score_type, 0.3)
                     else:
-                        expected_total += base_df.loc[idx, col] * component_weights.get(col, 0.3)
+                        expected_total += base_df.loc[idx, score_type] * component_weights.get(score_type, 0.3)
                 
                 missing_cases.append({
                     'subject': subject,
                     'student_id': student_id,
                     'student_name': student_name,
-                    'missing_column': temp_df.columns[i % 3 + 2],
+                    'missing_column_type': target_score_type,
+                    'missing_column_name': target_col_name,
                     'original_score': original_score,
                     'expected_total': round(expected_total, 2)
                 })

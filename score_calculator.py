@@ -102,25 +102,45 @@ class ScoreCalculator:
             'component_weights': self.component_weights,
             'subject_weights': self.subject_weights,
             'subject_totals': [],
-            'overall_stats': None
+            'overall_stats': None,
+            'warnings': []
         }
         
         result, total_columns = self.calculate_all_subjects(result, subjects)
         
+        empty_subjects = []
         for col in total_columns:
             subject = col.replace('_总评成绩', '')
             scores = pd.to_numeric(result[col], errors='coerce')
+            
+            valid_count = int(scores.notna().sum())
+            missing_count = int(scores.isna().sum())
+            
+            if valid_count == 0:
+                empty_subjects.append(subject)
+                stats['warnings'].append({
+                    'type': 'empty_subject',
+                    'subject': subject,
+                    'message': f'科目【{subject}】所有学生成绩为空，综合总评计算时将忽略此科目'
+                })
+            
             stats['subject_totals'].append({
                 'subject': subject,
                 'column': col,
-                'count': int(scores.notna().sum()),
-                'missing': int(scores.isna().sum()),
+                'count': valid_count,
+                'missing': missing_count,
                 'min': float(scores.min()) if scores.notna().any() else None,
                 'max': float(scores.max()) if scores.notna().any() else None,
                 'mean': float(scores.mean().round(2)) if scores.notna().any() else None
             })
         
         if calculate_overall and total_columns:
+            if empty_subjects:
+                stats['warnings'].append({
+                    'type': 'overall_with_empty',
+                    'message': f'综合总评计算时忽略了 {len(empty_subjects)} 个空科目: {empty_subjects}'
+                })
+            
             result['综合总评'] = self.calculate_overall_average(result, total_columns)
             
             overall_scores = pd.to_numeric(result['综合总评'], errors='coerce')
