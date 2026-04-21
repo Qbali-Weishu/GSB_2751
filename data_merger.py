@@ -25,13 +25,26 @@ class DataMerger:
         return False
     
     def _get_subject_name(self, filepath: str, filename: str) -> str:
-        if filename in self.subject_mappings:
-            return self.subject_mappings[filename]
-        
         basename = os.path.splitext(filename)[0]
         
         for key, value in self.subject_mappings.items():
-            if key.lower() in basename.lower():
+            key_lower = key.lower()
+            filename_lower = filename.lower()
+            basename_lower = basename.lower()
+            
+            if key_lower == filename_lower:
+                return value
+            
+            if key_lower == basename_lower:
+                return value
+            
+            if key_lower in filename_lower:
+                return value
+            
+            if key_lower in basename_lower:
+                return value
+            
+            if filename_lower in key_lower:
                 return value
         
         return self._extract_subject_name(basename)

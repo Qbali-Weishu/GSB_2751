@@ -6,7 +6,7 @@ from config import DEFAULT_WEIGHTS
 class ScoreCalculator:
     def __init__(self, subject_weights: Dict[str, float] = None, 
                  component_weights: Dict[str, float] = None,
-                 treat_missing_as_zero: bool = False):
+                 treat_missing_as_zero: bool = True):
         if component_weights is None:
             component_weights = DEFAULT_WEIGHTS
         self.component_weights = component_weights

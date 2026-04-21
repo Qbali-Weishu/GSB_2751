@@ -214,13 +214,18 @@ def run_verify(args):
     print(f'  输出目录: {output_dir}')
     print(f'  学生数量: {student_count}')
     print(f'  成绩构成权重: {component_weights}')
+    print(f'  缺考按0分计算: 是（默认行为）')
     print()
     
     os.makedirs(output_dir, exist_ok=True)
     
+    verify_subdir = os.path.join(output_dir, '_验证基准')
+    os.makedirs(verify_subdir, exist_ok=True)
+    
     print('步骤1: 生成验证基准数据...')
-    base_df = generate_verification_report(output_dir, student_count, component_weights)
+    base_df = generate_verification_report(verify_subdir, student_count, component_weights)
     print(f'  已生成 {len(base_df)} 条学生记录')
+    print(f'  保存到: {verify_subdir}/')
     print()
     
     print('步骤2: 验证每种列名变体的识别结果...')
@@ -291,14 +296,51 @@ def run_verify(args):
                 print(f'    {s["type"]}: {s["variant"]} -> {actual}')
     print()
     
-    print('步骤3: 生成各科成绩表（使用随机列名变体）...')
+    print('步骤3: 生成各科成绩表（完整数据 + 缺考数据）...')
     subjects = ['语文', '数学', '英语', '物理', '化学']
     from data_generator import create_varied_columns
     
     test_files = []
+    missing_cases = []
+    
     for i, subject in enumerate(subjects):
         temp_df = base_df[['student_id', 'student_name', '平时成绩', '期中成绩', '期末成绩']].copy()
         temp_df = create_varied_columns(temp_df, variation_seed=i)
+        
+        if i < 2:
+            num_missing = max(1, student_count // 5)
+            missing_indices = base_df.sample(n=num_missing, random_state=i).index
+            
+            for idx in missing_indices:
+                col_to_null = temp_df.columns[i % 3 + 2]
+                temp_df.loc[idx, col_to_null] = None
+                
+                student_id = base_df.loc[idx, 'student_id']
+                student_name = base_df.loc[idx, 'student_name']
+                original_score = base_df.loc[idx, ['平时成绩', '期中成绩', '期末成绩']].iloc[i % 3]
+                
+                expected_components = []
+                for j, col in enumerate(['平时成绩', '期中成绩', '期末成绩']):
+                    if j == (i % 3):
+                        expected_components.append(f'0*{component_weights.get(col, 0.3)}')
+                    else:
+                        expected_components.append(f'{base_df.loc[idx, col]}*{component_weights.get(col, 0.3)}')
+                
+                expected_total = 0.0
+                for j, col in enumerate(['平时成绩', '期中成绩', '期末成绩']):
+                    if j == (i % 3):
+                        expected_total += 0 * component_weights.get(col, 0.3)
+                    else:
+                        expected_total += base_df.loc[idx, col] * component_weights.get(col, 0.3)
+                
+                missing_cases.append({
+                    'subject': subject,
+                    'student_id': student_id,
+                    'student_name': student_name,
+                    'missing_column': temp_df.columns[i % 3 + 2],
+                    'original_score': original_score,
+                    'expected_total': round(expected_total, 2)
+                })
         
         filename = f'{subject}成绩表.xlsx'
         filepath = os.path.join(output_dir, filename)
@@ -307,13 +349,16 @@ def run_verify(args):
         
         cols = list(temp_df.columns)
         print(f'  {subject}: 列名 = {cols}')
+        if i < 2:
+            print(f'    注入 {num_missing} 条缺考数据')
     
     print()
     
     print('步骤4: 自动识别列并合并文件（排除验证基准数据）...')
     merger = DataMerger(
-        exclude_patterns=['验证基准数据', '_verify'],
-        raise_on_conflict=True
+        exclude_patterns=['_验证基准', '验证基准数据', '_verify'],
+        raise_on_conflict=True,
+        treat_missing_as_zero=True
     )
     
     merged_df, merge_info = merger.process_folder(output_dir)
@@ -322,12 +367,15 @@ def run_verify(args):
     print(f'  匹配学生: {merge_info["matched_students"]} 人')
     print()
     
-    print('步骤5: 计算加权总评...')
-    calculator = ScoreCalculator(component_weights=component_weights)
+    print('步骤5: 计算加权总评（缺考按0分）...')
+    calculator = ScoreCalculator(
+        component_weights=component_weights,
+        treat_missing_as_zero=True
+    )
     result_df, _ = calculator.process_merged_data(merged_df, subjects)
     print()
     
-    print('步骤6: 验证计算准确性...')
+    print('步骤6: 验证完整数据计算准确性...')
     verify_passed = True
     discrepancies = []
     
@@ -341,35 +389,60 @@ def run_verify(args):
                 result_mask = result_df['student_id'].astype(str).str.strip() == str(student_id).strip()
                 if result_mask.any():
                     actual_total = result_df.loc[result_mask.idxmax(), col_name]
-                    if pd.isna(actual_total) or abs(actual_total - expected_total) > 0.01:
-                        verify_passed = False
-                        discrepancies.append({
-                            'student': student_id,
-                            'subject': subject,
-                            'expected': expected_total,
-                            'actual': actual_total
-                        })
+                    
+                    is_missing_case = False
+                    for case in missing_cases:
+                        if case['student_id'] == student_id and case['subject'] == subject:
+                            is_missing_case = True
+                            expected_total_for_missing = case['expected_total']
+                            if pd.isna(actual_total) or abs(actual_total - expected_total_for_missing) > 0.01:
+                                verify_passed = False
+                                discrepancies.append({
+                                    'student': student_id,
+                                    'subject': subject,
+                                    'type': '缺考数据',
+                                    'expected': expected_total_for_missing,
+                                    'actual': actual_total
+                                })
+                            break
+                    
+                    if not is_missing_case:
+                        if pd.isna(actual_total) or abs(actual_total - expected_total) > 0.01:
+                            verify_passed = False
+                            discrepancies.append({
+                                'student': student_id,
+                                'subject': subject,
+                                'type': '完整数据',
+                                'expected': expected_total,
+                                'actual': actual_total
+                            })
     
     print(f'  基准总评计算: 平时{component_weights.get("平时成绩", 0.3)} + '
           f'期中{component_weights.get("期中成绩", 0.3)} + '
           f'期末{component_weights.get("期末成绩", 0.4)}')
+    print(f'  缺考处理: 缺考成绩按0分计算，权重保留')
     
     if verify_passed:
         print(f'  验证结果: 通过')
         print(f'  所有 {len(base_df)} 名学生的加权计算均与基准一致')
+        if missing_cases:
+            print(f'  缺考数据验证: {len(missing_cases)} 条缺考记录全部正确按0分计算')
     else:
         print(f'  验证结果: 失败')
         print(f'  发现 {len(discrepancies)} 处差异:')
-        for d in discrepancies[:10]:
-            print(f'    学号 {d["student"]} {d["subject"]}: 预期 {d["expected"]}, 实际 {d["actual"]}')
-        if len(discrepancies) > 10:
-            print(f'    ... 还有 {len(discrepancies) - 10} 处')
+        for d in discrepancies[:15]:
+            print(f'    学号 {d["student"]} {d["subject"]} ({d["type"]}): 预期 {d["expected"]}, 实际 {d["actual"]}')
+        if len(discrepancies) > 15:
+            print(f'    ... 还有 {len(discrepancies) - 15} 处')
     print()
     
     print('步骤7: 执行完整分析...')
     analyzer = ScoreAnalyzer(fail_threshold=fail_threshold)
     
     total_columns = [f'{s}_总评成绩' for s in subjects]
+    if '综合总评' in result_df.columns:
+        total_columns.append('综合总评')
+    
     analysis_result = analyzer.analyze_all_scores(result_df, total_columns)
     fail_students_df = analyzer.get_fail_students(result_df, total_columns)
     
@@ -389,6 +462,13 @@ def run_verify(args):
     print('=' * 70)
     print('验证完成!')
     print('=' * 70)
+    print()
+    print('验证摘要:')
+    print(f'  列名变体验证: {passed_count}/{total_count} 通过')
+    print(f'  完整数据计算: {"通过" if verify_passed and not any(d["type"] == "完整数据" for d in discrepancies) else "失败"}')
+    if missing_cases:
+        print(f'  缺考数据计算: {"通过" if verify_passed and not any(d["type"] == "缺考数据" for d in discrepancies) else "失败"}')
+    print()
     
     overall_passed = all_passed and verify_passed
     return 0 if overall_passed else 1
